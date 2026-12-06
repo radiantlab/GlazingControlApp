@@ -1,53 +1,203 @@
-# RFC: Monolith or Microservice
+# RFC: DIAL Sensor Acquisition Architecture
 
 - **Author:** Zane Brainard
-- **Date:** 2026-10-22
+- **Date:** 2026-11-22
 - **Status:** Proposed
-- **Decision Date:** (fill when decided)
-- **Deciders:** (who agreed to the outcome)
+- **Decision Date:** TBD
+- **Deciders:** TBD
 - **Superseded By:** —
-- **Decision type:**
 
 ## Problem and Context
-The Dial Control Center has been outfitted electrochromic glass that can be adjusted to simulate different lighting conditions to collect data on sunlights affect in architectural design. Researchers use multiple instruments to collect the data used in there experiments and capture data like illuminance and solar radiation.
-The previous Capstone team that worked on this project built the control application for the researchers using FastAPI, React and SQLite. Our Capstone team’s goal this year is to improve system reliability to enable researchers to be able to run the DIAL lab unattended for extended periods of time.
 
-Currently the sensors collect data in with an Embedded acquisition inside the FastAPI application for EKO network measurements and JETI file ingestion. Data is also collected using a separate Windows Sensor Agent for instruments requiring COM ports. Since some sensors run inside the same process as FastAPI, a serious failure could potentially affect other parts of the application. Separating sensor acquisition into its own service could help prevent this, but it would also make the system more complicated to manage and maintain.
+Oregon State University's Daylighting Innovation and Analysis Lab (DIAL) is a
+mobile research trailer. Researchers adjust its electrochromic glass to simulate
+different lighting conditions and measure how sunlight affects indoor
+environments. The previous capstone team built the control application with
+FastAPI, React, and SQLite. This year's team aims to let researchers record
+measurements for multiple days without someone monitoring the application [1].
 
-Our main concern with collecting sensor data inside of the FastAPI is that it is creating relablilty risks. We need to be able to tell when a sensor is malfunctioning without losing data or the program crashing. If nothing is changed to the current system, existing monitoring and failure-isolation limitations may remain. Our team needs to decide whether improving the current architecture is enough to meet our reliability goals or if separating more components would be worth the additional complexity.
+The FastAPI application reads the EKO solar station over the local network and
+ingests the capture file written by LiVal, the software for the JETI
+spectroradiometer. The native Windows Sensor Agent reads devices that require
+Windows COM ports, such as the T-10A illuminance meter and JETI when configured
+for direct serial acquisition. The Linux container cannot open those ports.
+The agent forwards its readings to FastAPI for storage in SQLite [2][3].
 
-## Options Considered:
-**Option A**
-One of our Capstone’s teams options are to either do nothing. The first option is to leave the current DIAL architecture. That would mean FastAPI would continue to collect the embedded sensor data from the instruments using the com ports. The windows sensor agent would allow us to collect data from instruments using the Com ports.  This option doesn’t require us to add any more development time or complexity to the system allowing us to tackle other issues. We would also be avoiding introducing new issues and bugs while adding in a new system. The cons would be that we would be limited in our ability to record data reliably and have other limitations. With the current system, Docker could be reporting the application is healthy even when /health response indicates a sensor is not recording. This issue would make it harder for researchers to catch problems while the lab is running. While being the simplest, it may  not allow our team to achieve out goals.
+A silent failure can leave a gap during the part of a study that matters most.
+For example, missing daytime solar readings make it harder to determine whether
+a change in indoor light came from the programmed tint or changing sunlight.
+The Compose health check can report the container as healthy while the
+`/health` response identifies a degraded sensor. An HTTP 200 confirms that
+the API responded. Researchers also need to see which instrument stopped
+reporting and when the gap began and ended [4][5][7].
 
-**Option B**
-Our second option is to keep the dials exsiting architecture but improve the reliablility and monitoring. In this scenario FastAPI would continue to collect the EKO measurements and reading JETI data. We would improve the sensor health monitoring, error handeling and automatic recovery. With this option we would have a less complex system that would be easier to maintain with an existing codebase. The downsides of this path are that the embedded sensors still runs in the FastAPI, and a serious error could lead to a failure of the whole application.
+## Options Considered
 
-**Option C**
-The final option is to move the remaining sensors out of the FastAPI  and into a separate service. This would handel the EKO measurements and the JETI file separately. If FastAPI crashes the other services could continue collecting data. This would improve reliability and if a crash happened the services could continue running and store them temporarily. Sensor crashes would be less likely to crash the whole program. The downside would be adding more services would increase complexity and would take more watching and implementation. This approach could improve fault isolation, but it adds complexity to a system researchers need to operate without technical assistance.
+### Option A — Keep the current system
 
+FastAPI continues to read EKO measurements and JETI files, and the Windows
+Sensor Agent continues to handle serial devices. The team can spend development
+time on startup, glazing control, and other research priorities. This option
+leaves the current monitoring and recovery behavior in place. It is viable if
+testing shows the existing system can detect failures, preserve readings, and
+recover within the study's limits [2][3][4].
 
+### Option B — Improve monitoring and recovery in the current system
 
-## Technical trade off
-The three options have different advantages and disadvantages when it comes to reliability, complexity, and maintenance. The current architecture without making changes would be the easiest option but it does leave some of the existing reliability concerns unaddressed. If we improved the current architecture like in option b it would allow us to build on the error handling and monitoring systems that are already in place. The current FastAPI application uses separate worker threads for sensors, which helps prevent individual sensor errors from affecting other sensors but a more serious failure could still affect the entire application.
-Another concern is the health monitoring of the system. DIAL already has health monitoring in place, but there is still room to improve how sensor failures are detected and reported. Separating sensor acquisition into another service could improve fault isolation but it would also require more time and effort to maintain. It would also introduce another communication step when transferring sensor data to the database. Improving the existing architecture seems like the best balance between reliability and simplicity especially since researchers need the system to operate unattended.
+Keep instrument ownership as it is and build on existing error reporting. Show
+researchers which instrument stopped reporting, record the start and end of each
+outage, and verify automatic recovery from temporary failures. This takes
+development and testing time while keeping the same processes to deploy.
+Embedded collection still pauses if FastAPI stops [3][5].
+
+### Option C — Create a separate acquisition service
+
+Move EKO polling and JETI file ingestion to a new process. Keep serial devices
+on the Windows Sensor Agent. The new service would save observations locally
+during an API outage and deliver them when FastAPI returns. This isolates EKO
+and JETI collection from the API and the Windows agent, while adding a service
+to install, start, and monitor. All processes would still share the trailer
+computer and its failure modes [2][6].
+
+### Option D — Expand the Windows Sensor Agent
+
+Move EKO polling and JETI file ingestion to the existing Windows Sensor Agent.
+The agent already has clients for these transports and a durable outbox for
+readings awaiting delivery. This reuses an existing process and buffering
+mechanism. The team would still need to verify file access, startup, delivery
+after a restart, and behavior with physical instruments. An agent failure would
+affect more instruments than it does today [2][6].
+
+## Technical Tradeoffs
+
+The current sensor manager polls instruments on separate worker threads, catches
+polling errors, and reports stale readings. Those workers share the FastAPI
+process, so an application exit stops embedded collection. Options C and D
+would let those instruments continue collecting during an API outage if their
+acquisition process, instrument connections, and local storage remain available
+[2][3].
+
+Docker's restart policy can bring the container back after an unexpected exit.
+A single failed sensor needs its own status and recovery path so healthy
+instruments can keep recording. PR #78 reported five consecutive healthy checks
+in development. PR #109 added a separate CI startup check with simulated
+hardware. Those checks establish startup and API availability. Response to a
+physical instrument failure still needs verification. PR #103 added sensor
+errors and reading age to the interface, giving Option B a place to build
+[4][5][7][8][9][11].
+
+For Options C and D, FastAPI would remain the sole writer to production
+`audit.db`. A separate acquisition process would buffer readings locally and use
+the existing authenticated, idempotent ingestion endpoint. Tests would need to
+verify that the backlog survives a process restart, reaches the database in the
+agreed time, and creates no missing or duplicate observations. If the team
+adopts either option, update ADR 0002 to record the new instrument ownership
+[2][6].
 
 ## Recommendation and Verification Plan
-I recommend improving the existing architecture before separating additional services. To verify this decision our team could simulate sensor failures and check whether the rest of the application continues working. We could also test whether disconnected sensors are reported correctly and whether they automatically reconnect. Another important test would be restarting FastAPI and checking that previously recorded data is preserved. If these tests show that sensor failures can disrupt other parts of the application separating sensor acquisition into an independent service may be necessary.
+
+Start with **Option B**. Improve failure detection, outage records, recovery,
+and the status display before changing which process owns an instrument. Run a
+**24-hour simulator test** followed by a **72-hour trailer trial** to evaluate
+multi-day, unattended recording. The thresholds below are proposed for team and
+partner review. The trials are planned.
+
+Use two simulated instruments at five-second sampling intervals, a 30-second
+stale threshold, and five-second HMI status refreshes. Use bounded polling
+timeouts. Interrupt one simulated instrument at a time and repeat each failure
+scenario three times. For the trailer trial, use the instruments' normal
+sampling intervals. Agree with the partner on per-instrument limits for gaps,
+detection, and recovery before the trial. Run planned interruptions outside
+active studies.
+
+| Check | Proposed pass condition |
+| --- | --- |
+| Simulator baseline | Both sensors record throughout the 24-hour run outside deliberate interruptions. The saved observations match the expected timestamps with zero unexplained gaps or duplicates. |
+| One sensor stops producing data | For a silent failure, `/health` names the affected sensor as stale by the first completed poll at or after 30 seconds from its last reading. A reported polling error can appear sooner. The HMI identifies the same sensor on the next status refresh. The unaffected sensor has zero missing expected observations. |
+| Docker and sensor health | Observe Docker, `/health`, and the HMI during the same sensor outage. The container stays healthy and `/health` returns HTTP 200 while the response body and HMI both identify the degraded instrument. |
+| Sensor reconnects | In the simulator, new readings resume within two scheduled polls of reconnection without an operator restart. The HMI clears the warning on the next refresh after recovery. The outage record includes start and end timestamps, and the affected sensor has a gap only within the recorded outage and recovery window. |
+| API restarts | Record the time the API is unavailable and each sensor's acquisition gap. Existing readings remain in `audit.db` and recording resumes automatically. Any replayed readings appear once. Compare the measured acquisition gaps against the agreed limits. |
+| Trailer runs offline | During the 72-hour trial, disconnect campus internet while leaving the local instrument network connected. Local recording continues within the agreed sampling limits. A controlled instrument outage is visible, unaffected instruments keep recording, and the affected instrument recovers within its agreed limit. |
+
+Record the Git revision, environment, sensor settings, failure and recovery
+timestamps, and expected sample cadence. Compare the stored observations with
+the simulator's expected output or the trailer instruments' expected sample
+windows. Record deliberate outages separately from unexpected gaps. Keep raw
+trailer readings and private configuration out of public evidence [10].
+
+Reopen Options C and D if an embedded sensor failure makes FastAPI unavailable
+or causes a healthy instrument to lose readings in at least two of three
+reproductions. Also reopen them if an API outage causes an acquisition gap that
+exceeds a study's agreed limit. If only the warning or outage record is wrong
+and collection stays within the limits, fix monitoring and repeat the check
+under Option B.
 
 ## Constraints
-One major constraint is that DIAL runs on a Windows computer and some sensors require Windows COM ports that the Linux container cannot directly access. This is why the system already uses a separate Windows Sensor Agent. Any changes to the architecture would need to maintain compatibility with these instruments. Another concern is protecting the existing research data stored in SQLite and making sure changes don't cause data loss. Since the trailer could lose its network connection being mobile, data collection needs to work without internet access. The system needs to remain simple enough for researchers to operate without a developer.
+
+- Keep a native Windows acquisition process for instruments that require COM
+  ports. Collection and storage must work without internet access [1][2].
+- Preserve existing SQLite research history and avoid duplicate readings after
+  retries or restarts. Keep the existing public API contracts, including the
+  ingestion route and its response behavior [2][12].
+- Follow the contribution rules for public evidence. Use simulated data in
+  public examples and keep raw research readings, credentials, and private
+  network details out of shared configuration, issues, PRs, and logs [10].
 
 ## Delegation and Validation
-To support the analysis, I referenced the existing architecture documentation, sensor manager, and health monitoring implementation. I also used my experience working on PR #78, where I tested Docker health checks in development and confirmed they were passing. These tests did not verify how the system responds to actual sensor failures. Before making any architecture changes I would want to run additional tests, review the results, and discuss the recommendation with my team. I used AI to help me better understand DIAL's current architecture and organize the different options for this RFC. It helped me find relevant files in the GitHub repository and understand how FastAPI and the Windows Sensor Agent work together
 
+I used AI to locate and explain project documentation and sensor code, organize
+and revise the RFC, suggest failure checks, and compare revisions with peer
+feedback. The proposed test thresholds still need team review.
 
-## Proposed decision
-My recommendation would be to keep DIAL's current FastAPI and Windows Sensor Agent architecture and spend resources on improving health monitoring, error handling, and automatic recovery. This approach would allow us to improve reliability without adding more complexity. If testing shows that embedded sensor failures significantly affect the rest of the application, our team should reconsider separating sensor acquisition into an independent service. This decision is still open for team discussion and review.
+I verified in development for PR #78 that Docker reported the container as
+healthy and that five health checks passed in a row. PR #109 added a separate
+simulated startup check in CI. The multi-day trial and failure checks in this
+RFC still need to run [8][11].
+
+Before changing acquisition ownership or persistence, the team should review
+the trial evidence and verify that a backup can be restored to a separate
+location with its readings intact [13].
+
+## Proposed Decision
+
+I recommend **Option B**. Improve and verify sensor monitoring, outage records,
+and recovery with the current acquisition split. Record the
+team's decision after review. Revisit a separate service or an expanded Windows
+Sensor Agent if the verification results meet the criteria above.
 
 ## Works Cited
-Radiant Lab. “Architecture.” GlazingControlApp, GitHub, https://github.com/radiantlab/GlazingControlApp/blob/main/docs/architectureDiagram.md.
-Radiant Lab. “The Container Owns Network Sensors and the Agent Owns COM Ports.” GlazingControlApp, GitHub, https://github.com/radiantlab/GlazingControlApp/blob/main/docs/adr/0002-the-container-owns-network-sensors-and-the-agent-owns-com-ports.md.
-Radiant Lab. “Sensor Manager.” GlazingControlApp, GitHub, https://github.com/radiantlab/GlazingControlApp/blob/main/svc/app/sensors/manager.py.
-Radiant Lab. “Production Sensor Setup.” GlazingControlApp, GitHub, https://github.com/radiantlab/GlazingControlApp/blob/main/docs/production_sensor_setup.md.
-Radiant Lab. “Partial Implementation of Issue #76.” GlazingControlApp, GitHub, pull request no. 78, 22 Oct. 2026, https://github.com/radiantlab/GlazingControlApp/pull/78.
+
+1. “DIAL Control Center: Study Automation and Reliability.” CS46X project overview, course handout (`Project-overview.txt`).
+2. Radiant Lab. [ADR 0002: The container owns network sensors and the agent owns COM ports](0002-the-container-owns-network-sensors-and-the-agent-owns-com-ports.md).
+3. Radiant Lab. [Sensor manager](../../svc/app/sensors/manager.py).
+4. Radiant Lab. [FastAPI routes](../../svc/app/routes.py).
+5. Ian Eddy. [PR #103: HMI degradation status](https://github.com/radiantlab/GlazingControlApp/pull/103).
+6. Radiant Lab. [Windows Sensor Agent implementation](../../svc/app/sensors/host_agent.py).
+7. Radiant Lab. [Production Docker Compose configuration](../../docker-compose.yml).
+8. Zane Brainard. [PR #78: Docker health checks](https://github.com/radiantlab/GlazingControlApp/pull/78).
+9. Docker. [Start containers automatically](https://docs.docker.com/engine/containers/start-containers-automatically/).
+10. Radiant Lab. [Contributing Guide: Secrets and Data](../../CONTRIBUTING.md#secrets-and-data).
+11. Zane Brainard. [PR #109: Docker development smoke test](https://github.com/radiantlab/GlazingControlApp/pull/109).
+12. Radiant Lab. [Project AI and Agent Guidance](../../AGENTS.md#non-negotiable-constraints).
+13. Radiant Lab. [Project risks and rollback plan](../risks.md#staging-and-rollback-plan).
+
+## Revision Log
+
+| Reviewer | Feedback | Decision | Where or why |
+| --- | --- | --- | --- |
+| Andy Nguyen | Define how long the lab should run unattended. | Changed | Problem and Context describes multi-day recording. |
+| Andy Nguyen | Explain what a silent failure costs. | Changed | Problem and Context gives a daytime solar-measurement example. |
+| Andy Nguyen | Consider using the existing agent for EKO and JETI. | Changed | Option D uses the existing clients and outbox. Technical Tradeoffs identifies the ADR update. |
+| Andy Nguyen | Correct the COM-port inconsistency. | Changed | Problem and Context and Option A distinguish network, file, and serial acquisition. |
+| Andy Nguyen | Give the tests pass or fail criteria. | Changed | The verification table specifies timing, recovery, and observation checks. |
+| Andy Nguyen | Match the test duration to the unattended goal. | Changed | The plan uses a 24-hour simulator test and a 72-hour trailer trial. |
+| Andy Nguyen | Test the Docker and sensor-health mismatch. | Changed | The same outage is checked in Docker, `/health`, and the HMI. |
+| Andy Nguyen | Make the trigger for additional isolation measurable. | Changed | The plan uses repeat failures and agreed acquisition-gap limits. |
+| Aimee Wong | Explain the consequences of a sensor or application failure. | Changed | Problem and Context describes lost measurements. Technical Tradeoffs explains what happens when FastAPI exits. |
+| Aimee Wong | Explain EKO, JETI, COM ports, and the agent. | Changed | Problem and Context defines each in the acquisition split. |
+| Aimee Wong | Introduce the Docker health issue earlier. | Changed | Problem and Context explains what the Docker health check measures. |
+| Aimee Wong | State the expected result for each test. | Changed | The verification table lists a pass condition for every check. |
+| Aimee Wong | Define when to move beyond Option B. | Changed | The plan distinguishes API or acquisition interruptions from monitoring defects. |
+| Aimee Wong | Test Docker reporting unhealthy after a sensor stops. | Declined | The sensor outage is tested. The expected result is a healthy container with a degraded sensor shown in the API and HMI. |
+| Kristen Winters | Correct spelling and punctuation. | Changed | Edited throughout. |
+
