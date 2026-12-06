@@ -36,11 +36,11 @@ criterion and point at the work-plan item below that delivers them.
 | F6 | Read every configured instrument and store its readings in `audit.db`: the EKO C-BOX and JETI LiVal capture in the container, T-10A and serial JETI through the Windows Sensor Agent ([ADR 0002](adr/0002-the-container-owns-network-sensors-and-the-agent-owns-com-ports.md)). | Done in code; not verified on the trailer (item 1) | `test_sensor_manager.py`, `test_eko_cbox_modbus_tcp_client.py`, `test_jeti_spectraval_watcher.py`, `test_t10a_client.py` |
 | F7 | Accept sensor batches from the Sensor Agent only with the ingest token, and store each observation exactly once even when a batch is retried. | Done | `test_sensor_ingest.py::test_ingestion_is_atomic_and_idempotent`, `test_endpoint_uses_constant_time_token_check`, `test_unknown_sensor_rejects_entire_batch` |
 | F8 | Show live and historical readings, including spectra, in the HMI, and export audit and sensor logs as CSV. | Done | `test_sensor_spectrum.py`; `test_sqlite.py::test_fetch_sensor_log_entries_filters_and_sorts`; `api.test.ts` "builds sensor log query parameters in the request URL" |
-| F9 | Run user-written study routines once or on an interval, and stop them from the HMI. | Done, untested (risk 6) | A routine started from the HMI runs, logs, and stops on request; a routine that raises is marked failed and does not stop the service. |
+| F9 | Run user-written study routines once or on an interval, and stop them from the HMI. | Done, untested (risk 7) | A routine started from the HMI runs, logs, and stops on request; a routine that raises is marked failed and does not stop the service. |
 | F10 | Back up `audit.db` at startup and on a schedule, and restore a backup. | Backup done; restore not verified on the trailer (item 1) | `test_db_backup.py::test_backup_database_once_creates_consistent_sqlite_copy`. Restore: a trailer backup restored to a scratch location opens and holds the expected readings. |
 | F11 | Report each instrument as connected, stale, or failed, and record dropouts as failures with start and end times. | Partial: errors and agent staleness only (item 2) | `test_sensor_manager.py::test_sensor_health_reports_and_clears_polling_errors`. Remaining: unplugging an instrument in the simulator shows it as failed within one polling interval, and a dropout row with start and end times is stored. |
 | F12 | Apply tint across the full 0 to 100 range on the real glazing, and surface every failed Halio request in the HMI and the audit log. | Open (item 3) | On the trailer, levels 0, 25, 50, 75, and 100 each produce a distinct reported tint; a test with Halio unreachable shows the command as failed, not accepted. |
-| F13 | Start and stop the whole system, including the Sensor Agent when needed, from one icon on the trailer PC. | Open (item 4) | An operator starts the system from the icon and the HMI's health check passes, with no terminal opened. |
+| F13 | Start and stop the whole system, including the Sensor Agent when needed, from one icon on the trailer PC. | Partial: launcher and desktop shortcut done (#110, #127), covered by `scripts/tests/ControlCenter.Tests.ps1` in CI; Sensor Agent start (#123) and trailer check open (item 4) | An operator starts the system from the icon and the HMI's health check passes, with no terminal opened. |
 
 ## Non-Functional Requirements
 
@@ -67,8 +67,9 @@ Limits the project did not choose and must work within:
 - **Vendor software stays in the loop.** The team does not bypass the Halio
   controller, JETI LiVal, or instrument firmware unless the partner confirms
   calibration and accuracy are preserved.
-- **Hardware access is occasional.** Work on the trailer needs an on-site visit
-  with the partner; development uses the panel and sensor simulators.
+- **Hardware access is limited to site visits.** Work on the trailer happens
+  on weekly site visits, with the partner every two weeks; development uses
+  the panel and sensor simulators.
 - **Team.** Four students for the 2026–27 academic year, after which the system
   passes to the next team, so setup and decisions must live in the repository.
 
@@ -184,12 +185,13 @@ Operators start the system from one icon on the trailer PC. Tracked in epic
 #75.
 
 - [x] #68 Lifecycle script: start, stop, status, and health check.
-- [ ] #96 Point operator docs and CI at the lifecycle script.
-- [ ] #95 Fix `Start-SensorAgent.ps1` under Task Scheduler.
-- [ ] #108 Double-click launcher and desktop shortcut.
-- [ ] The Sensor Agent starts with the system when an external device is
+- [x] #96 Point operator docs and CI at the lifecycle script.
+- [x] #95 Fix `Start-SensorAgent.ps1` under Task Scheduler.
+- [x] #110, #108 Double-click launcher and desktop shortcut, starting Docker
+      Desktop when the engine is stopped.
+- [ ] #123 The Sensor Agent starts with the system when an external device is
       configured.
-- [ ] One-page operator guide.
+- [ ] #124 One-page operator guide.
 - [ ] Verified on the trailer PC.
 - [ ] Optional: start the system at boot.
 
@@ -200,9 +202,11 @@ Operators start the system from one icon on the trailer PC. Tracked in epic
 - [ ] One reference per sensor covering acquisition, storage locations, and
       data formats.
 
-#### 6. Remote access over Tailscale VPN
+#### 6. Remote access
 
-Open question: remote desktop to the trailer PC, or access to the HMI only?
+The team currently reaches the trailer PC with AnyDesk; an RFC on the
+remote-access approach is being written. Open question: remote desktop to
+the trailer PC, or access to the HMI only?
 
 - [ ] Decide what remote access needs to provide.
 - [ ] Get approval from the project partner before installing anything on the
