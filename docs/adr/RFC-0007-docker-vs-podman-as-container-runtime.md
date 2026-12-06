@@ -14,12 +14,11 @@ Oregon State University's Daylighting Innovation and Analysis Lab (DIAL) studies
 In production it runs as a Linux container on the trailer's Windows PC. The container is the only process that writes `audit.db`, which holds research history that cannot be
 recreated (ADR 0004). The repository documents two ways to run that container, Podman and Docker, and does so inconsistently. `DEV-SETUP.md`, `docs/production_sensor_setup.md`,
 `docs/on_site_sensor_checklist.md` and the restore procedure in `svc/README.md` give `podman compose` commands. CI (`.github/workflows/docker-builds.yml`) builds and validates with `docker`.
-`scripts/sensors/README.md` says "Podman (or Docker if installed later)". Every container instruction is written for two runtimes, and a newcomer cannot tell which one the project officially supports. The
-trailer itself currently runs Podman.
+`scripts/sensors/README.md` says "Podman (or Docker if installed later)". Every container instruction is written for two runtimes, and a newcomer cannot tell which one the project officially supports.
 
 This RFC decides which container runtime the project supports and documents, and which one the trailer runs. When this RFC was drafted, issue #86 recorded only an informal team agreement to move to Docker: no ADR existed and the trailer still ran Podman. The outcome is recorded under Decision.
 
-It has to be decided now because two pieces of in-flight work build on the answer: the lifecycle script in #68 has to detect, start and diagnose one engine, and the Sensor Agent's start at boot in #75 depends on how that engine starts. Docker and Podman also assign file ownership differently, so using them interchangeably can leave database files owned by different users. Supporting both means every permission-related change is checked twice, and bugs become harder to reproduce.
+It has to be decided now because two pieces of in-flight work build on the answer: the lifecycle script in #68 has to detect, start and diagnose one engine, and the Sensor Agent's start at boot in #75 depends on how that engine starts. Docker and Podman also assign file ownership differently (see Analysis), so supporting both means checking every permission-related change twice.
 
 Changing the documentation is reversible. Changing the trailer is not cheap: it means installing software on a partner-owned machine, moving a running production stack that owns irreplaceable data, and
 retraining operators. Each of those steps needs on-site access with the partner, which the team gets only occasionally. Doing nothing leaves every future doc, script and support conversation with two
@@ -77,13 +76,13 @@ The second problem is not purely Podman's. `podman compose` is "a thin wrapper a
 failing build was already running Docker's Compose code under Podman. The trailer's Podman path therefore depends on Docker tooling too, which weakens the case for Option B. The first is fixed by updating WSL. Docker Desktop does not solve the third either. Its only documented start-up option is "Start Docker Desktop when you sign in to your computer" [5], so it also needs a user session. The community workaround [6] creates one by turning on Windows auto-login with a stored password, then locking the screen, which is a security change to a partner-owned PC. Docker Engine in WSL (Option C) runs as an ordinary Linux service, though the WSL distribution itself still has to be started by a scheduled task.
 
 **Maintainability** favors A and C. CI already validates the Compose file and builds the image with `docker` (`docker-builds.yml`), so with Docker on the trailer the image CI tests is built by the same
-engine that runs it. ADR 0003 holds Python dependencies to that byte-for-byte standard, and the runtime is the one piece outside it. Option B would mean rewriting the CI job, and Option D only defers the cost.
+engine that runs it. Option B would mean rewriting the CI job, and Option D only defers the cost.
 
 **Security and permissions** are where the two engines differ most, despite the shared interface. Rootless Podman runs containers as the user who started them: "root in the container is actually your user on the host", and a non-root container user is mapped through that user's subordinate ID range [7]. Docker runs containers through a root daemon and does not remap IDs, so the same image writes files with different owners under each engine. The trailer has already hit this boundary: the `can't stat` failure on another account's folder (#76), and #76's open question about a non-root container user, whose answer differs by engine for `audit.db`, the backups and the sensor cursors. Supporting one engine means one permission model to verify. Docker Desktop is also a privileged install on a partner-owned machine.
 
 **Uncertainties:**
 
-- Whether Docker Desktop's WSL networking reaches the EKO C-BOX. #76 notes that the C-BOX sits on a direct link that WSL NAT does not route to under Podman. Docker Desktop also uses WSL, so this may not improve.
+- Whether Docker Desktop's WSL networking reaches the EKO C-BOX, which WSL NAT did not route to under Podman (#76). Since resolved: every sensor reports under Docker (Results so far).
 - Whether Docker Desktop can start unattended at boot (above). Untested here, and it affects #75.
 
 ## Recommendation and Verification Plan
@@ -96,7 +95,7 @@ stays as one compatibility note.
 
 **Why it wins:** it removes the doubled documentation and the two-engine logic, leaves one permission model to verify, matches production to CI, and has a fallback that does not depend on the licence. Option B avoids a migration but moves CI and local setups off Docker, while the trailer's Podman already runs Docker's Compose code.
 
-**Costs we accept:** one on-site migration with the partner, some Windows/WSL administration if we end up on Option C, and a short period in which the docs say `docker` while the trailer still runs Podman.
+**Costs we accept:** one on-site migration with the partner, and a short period in which the docs said `docker` while the trailer still ran Podman.
 
 **Confidence:** medium before the migration. The trailer step depended on licence coverage, C-BOX networking and start after reboot.
 
@@ -116,12 +115,12 @@ stays as one compatibility note.
 
 If the sensor or reboot checks fail on site, the team rolls back the same day and reopens this RFC with what it learned.
 
-**Results so far:** the trailer has run Docker Desktop since 2026-10-30, and Podman has been removed. Check 2 passes on `main`. The launcher starts Docker Desktop when its engine is stopped, verified on Windows in #127, which covers part of check 8. ⟦CONFIRM: which of checks 3–9 ran on site, and their results⟧. Checks not yet run, including check 7, run on the next site visit.
+**Results so far:** the trailer has run Docker Desktop since 2026-10-30, and Podman has been removed. Check 2 passes on `main`. The launcher starts Docker Desktop when its engine is stopped, verified on Windows in #127, which covers part of check 8. On site in late November 2026 and on several runs since, the team and the project partner saw the HMI work, every sensor show fresh data, `audit.db` keep updating and the launcher start the stack, with Docker only. That covers checks 4 and 5, and part of checks 6 and 8. Checks 3, 7 and 9, and a reboot test (8), were not run and are due on the next site visit.
 
 ## Constraints
 
 - **Licensing:** Podman and Docker Engine are Apache-2.0. Docker Desktop is free for "Education" and small businesses, while "professional use in larger organizations" needs a paid subscription [1].
-Whether a university research lab falls under "Education" decided between A and C. ⟦CONFIRM: who answered it and how⟧ confirmed that the trailer's use is covered, so Option A went ahead. The project's GPL-3.0 licence is unaffected, because we do not distribute the runtime.
+Whether a university research lab falls under "Education" decided between A and C. Before the migration the project partner, the lab's head researcher, confirmed that the lab's use is covered as open-source research at an educational institution, so Option A went ahead. The project's GPL-3.0 licence is unaffected, because we do not distribute the runtime.
 - **Data use:** `audit.db` holds the lab's research and sensor history. The migration must not copy it off the trailer, and the preflight backup stays in `SVC_DB_BACKUP_DIR` on the trailer.
 - **IP:** none. Choosing a runtime creates no intellectual property.
 - **Partner confidentiality boundary:** the trailer PC is partner-owned, so installing software on it needs the partner's approval and their presence on site.
@@ -131,7 +130,7 @@ Whether a university research lab falls under "Education" decided between A and 
 - **What I handed to AI tools:** Claude Code searched the repository and issues for Podman references and trailer evidence, fetched the vendor documentation, drafted this RFC, then reviewed my revision and proposed fixes, each of which I approved or rejected individually.
 - **What checks made that reasonable:** every project claim cites a file, issue or ADR that a reviewer can open; external claims link to vendor documentation; the `docker-builds` CI job and the pre-commit
 hooks already exist and gate the repository half of the change; the trailer half has a rollback path that keeps the data directory in place.
-- **Where I stopped and validated the result myself, and why those points:** I rejected the draft's framing that supporting two engines doubles the test matrix, since the engines share an interface; the real risk is their different permission models, which the draft had not mentioned, so I made that the central argument. I researched myself whether Docker Desktop can start without a sign-in, because #75 depends on it (Analysis, [5], [6]). Before the trailer migration I made sure the licence question was answered and ⟦CONFIRM: ran / helped run⟧ the on-site checks, because that step was hard to reverse.
+- **Where I stopped and validated the result myself, and why those points:** I rejected the draft's framing that supporting two engines doubles the test matrix, since the engines share an interface; the real risk is their different permission models, which the draft had not mentioned, so I made that the central argument. I researched myself whether Docker Desktop can start without a sign-in, because #75 depends on it (Analysis, [5], [6]). Before the trailer migration I made sure the licence question was answered and took part in the on-site checks with the team and the project partner, because that step was hard to reverse.
 
 ## Decision
 
